@@ -483,3 +483,20 @@ test('ordinary YouTube pages are excluded and cannot create controls or native j
  chrome.runtime.onMessage.listeners[0]({type:'yvd-start',url:'https://www.youtube.com/watch?v=abcdefghijk'},{id:'off',url:'https://www.youtube.com/watch?v=abcdefghijk',tab:{id:1}},r=>response=r);
  assert.equal(starts,0);assert.ok(response.error.includes('отключено'));
 });
+
+require("./recording.test.cjs");
+
+test('source-not-ready retries once only after a fresh source or ad transition',async()=>{
+ const A=require('../adwait.js'),body=new El('body'),video=new El('video'),requests=[];let interval,receive,clock=0,ad=true;
+ const page='https://example.com/watch/1';video.currentSrc='https://cdn.example/ad.mp4';video.currentTime=1;video.paused=false;video.readyState=4;
+ video.getBoundingClientRect=()=>({left:20,top:100,right:660,bottom:460,width:640,height:360});video.closest=s=>s.includes('.vjs-ad-playing')&&ad?{}:null;
+ const doc={body,title:'Content',createElement:t=>new El(t),querySelectorAll:s=>s==='video'?[video]:[],querySelector:()=>null,addEventListener(){}};
+ const chrome={runtime:{onMessage:{addListener:f=>receive=f},sendMessage:async m=>{requests.push(m);return m.type==='yvd-status'?[]:{ok:true}}}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../content.js'),'utf8'),{document:doc,chrome,Date:{now:()=>clock},location:{href:page},window:{addEventListener(){}},MutationObserver:class{observe(){}},setTimeout(){},setInterval:f=>interval=f,YVD:{publicURL:x=>x,genericCards:()=>[],currentVideo:()=>({url:page,title:'C'})},YVA:A});
+ await Promise.resolve();const ui=body.children[0].shadowRoot.children.find(e=>e.className==='control video-actions');await ui.children[0].children[0].listeners.click({preventDefault(){},stopPropagation(){}});
+ ad=false;video.currentSrc='https://cdn.example/main1.mp4';clock=1000;video.currentTime=0;interval();clock=3000;video.currentTime=2;interval();await Promise.resolve();
+ assert.equal(requests.filter(m=>m.type==='yvd-start').length,1);
+ receive({type:'yvd-state',url:page,status:'error',retryable:true,text:'Source not ready'});clock=4000;video.currentTime=3;interval();assert.equal(requests.filter(m=>m.type==='yvd-start').length,1);
+ video.currentSrc='https://cdn.example/main2.mp4';clock=5000;video.currentTime=0;interval();clock=7000;video.currentTime=2;interval();await Promise.resolve();assert.equal(requests.filter(m=>m.type==='yvd-start').length,2);assert.equal(requests.at(-1).mediaUrl,video.currentSrc);
+ receive({type:'yvd-state',url:page,status:'error',retryable:true,text:'Again'});video.currentSrc='https://cdn.example/main3.mp4';clock=9000;interval();clock=11000;video.currentTime=4;interval();assert.equal(requests.filter(m=>m.type==='yvd-start').length,2);
+});

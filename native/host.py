@@ -218,7 +218,9 @@ def worker(url, quality='best'):
             emit(status='done',text='Сохранено в Загрузки/Яндекс Видео',filename=str(file))
         return 0
     except Exception as exc:
-        emit(status='error',text=str(exc) if isinstance(exc,MusicUnavailable) else error_message(exc));return 1
+        text=str(exc).lower()
+        retryable=bool(re.search(r'403|404|timeout|timed out|no video formats|no formats found|unsupported url',text)) and not bool(re.search(r'drm|encrypted|captcha|sign in|log ?in|401|unauthorized',text)) and not isinstance(exc,MusicUnavailable)
+        emit(status='error',text=str(exc) if isinstance(exc,MusicUnavailable) else error_message(exc),retryable=retryable);return 1
 
 def main():
     if len(sys.argv)>1 and sys.argv[1]=='--worker':
@@ -231,7 +233,16 @@ def main():
     try: msg=read_message(input_stream)
     except (EOFError,ValueError,json.JSONDecodeError): return 2
     if msg.get('action')=='ping':
-        send({'status':'ready','version':'2.3.2'});return 0
+        send({'status':'ready','version':'2.4.0'});return 0
+    if msg.get('action')=='file-status':
+        try:downloaded_file(msg.get('filename'),media_only=True);exists=True
+        except (ValueError,OSError):exists=False
+        send({'status':'done','exists':exists});return 0
+    if msg.get('action')=='record-start':
+        if not valid_url(msg.get('url')):
+            send({'status':'error','text':'Недопустимая страница записи.'});return 2
+        from recording import serve
+        return serve(msg,input_stream,read_message,send)
     if msg.get('action')=='open-folder':
         try:
             target=Path.home()/'Downloads'/'Яндекс Видео'

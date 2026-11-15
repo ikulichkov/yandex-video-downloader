@@ -6,6 +6,7 @@
   let preferences={...defaults},host,root,panel,timer=null,scrollFrame=null;
   const music=typeof YVM!=='undefined'?YVM:null;
   const currentInfo=()=>music?.current(document,location.href)||YVD.currentVideo(document,location.href);
+  const recording=typeof YVR!=='undefined'?YVR.create({send:m=>chrome.runtime.sendMessage(m),MediaRecorder:globalThis.MediaRecorder,btoa:value=>btoa(value),isAd:v=>YVA.isAd(v)}):null;
   const active=s=>['starting','progress','processing'].includes(s?.status);
   const rectOf=e=>e.getBoundingClientRect?.()||{left:0,top:0,right:160,bottom:90,width:160,height:90};
   const visible=r=>r.width>40&&r.height>25&&r.bottom>=0&&r.top<(typeof innerHeight==='number'?innerHeight:2000)+100;
@@ -13,7 +14,7 @@
   const adwait=typeof YVA!=='undefined'?YVA.create():null;
   let videoActions=null,waitText='';
   function clearAdControls(){adwait?.cancel();videoActions?.ui.remove();videoActions=null;waitText='';}
-  function clearControls(){clearAdControls();for(const item of records.values())item.ui.remove();records.clear();panel?.remove();panel=null;}
+  function clearControls(){recording?.abort('Запись отменена: страница закрыта или сменена.');clearAdControls();for(const item of records.values())item.ui.remove();records.clear();panel?.remove();panel=null;}
   function routeChanged(){if(pageURL===location.href)return false;pageURL=location.href;clearControls();return true;}
   function exposed(card,box){
     if(card.isConnected===false||card.getClientRects?.().length===0)return false;
@@ -63,7 +64,7 @@
       if(routeChanged()){schedule();return;}
       const item=[...records.values()].find(x=>x.ui===ui);
       if(item&&!bound(item)){if(ui.style)ui.style.display='none';schedule();return;}
-      try{const reply=await chrome.runtime.sendMessage({type:active(states.get(info.url))?'yvd-cancel':'yvd-start',url:info.url,title:info.title,quality:preferences.quality});if(reply?.error)states.set(info.url,{status:'error',text:reply.error});}
+      try{const reply=await chrome.runtime.sendMessage({type:active(states.get(info.url))?'yvd-cancel':'yvd-start',url:info.url,title:info.title,quality:preferences.quality});if(reply?.alreadyDownloaded)states.set(info.url,{status:'done',downloaded:true,filename:reply.filename});else if(reply?.error)states.set(info.url,{status:'error',text:reply.error});}
       catch{states.set(info.url,{status:'error',text:'Обновите страницу после обновления расширения.'});}
       paint();
     });
@@ -136,7 +137,7 @@
     candidates.sort((a,b)=>rectOf(b).width*rectOf(b).height-rectOf(a).width*rectOf(a).height);
     const video=candidates[0],info=current||{url:YVD.publicURL(location.href),title:document.title};
     if(!info.url)return;
-    if(videoActions?.video===video&&videoActions.info.url===info.url)return;
+    if(videoActions?.root===videoRoot(video)&&videoActions.info.url===info.url){videoActions.video=video;return;}
     clearAdControls();const ui=document.createElement('aside');ui.className='control video-actions';ui.setAttribute('aria-label','Скачивание видео');ensureRoot().append(ui);
     videoActions={video,root:videoRoot(video),info,ui};paintVideoActions();
   }
@@ -149,13 +150,18 @@
     videoActions.ui.style.left=Math.max(4,r.right-260)+'px';videoActions.ui.style.top=Math.max(4,r.top+8)+'px';
   }
   async function startVideoRequest(request){
-    const owner=videoActions;if(owner)owner.starting=true;paintVideoActions();
-    try{const reply=await chrome.runtime.sendMessage({type:'yvd-start',url:request.url,title:request.title,quality:request.quality,mediaUrl:request.mediaUrl});if(videoActions===owner)waitText=reply?.error||'';}
+    const owner=videoActions;if(owner){owner.starting=true;owner.attempts=(owner.attempts||0)+1;owner.lastAttemptMedia=owner.video.currentSrc||owner.video.src||'';owner.retryArmed=false;}paintVideoActions();
+    try{const reply=await chrome.runtime.sendMessage({type:'yvd-start',url:request.url,title:request.title,quality:request.quality,mediaUrl:request.mediaUrl});if(videoActions===owner){waitText=reply?.alreadyDownloaded?'Видео уже скачано. Файл можно открыть в окне расширения.':reply?.error||'';if(reply?.alreadyDownloaded)states.set(request.url,{status:'done',downloaded:true,filename:reply.filename});}}
     catch{if(videoActions===owner)waitText='Обновите страницу после обновления расширения.';}
     if(videoActions===owner&&owner)owner.starting=false;paintVideoActions();
   }
   function tickAdWait(){
-    if(!adwait||!videoActions||adwait.view().state!=='waiting')return;
+    if(!adwait||!videoActions)return;
+    const failed=states.get(videoActions.info.url),media=videoActions.video.currentSrc||videoActions.video.src||'';
+    if(failed?.status==='error'&&failed.retryable===true&&videoActions.attempts===1&&!videoActions.retryArmed&&(YVA.isAd(videoActions.video)||media&&media!==videoActions.lastAttemptMedia)){
+      videoActions.retryArmed=true;waitText='Повторяю после готовности нового источника…';adwait.arm({...videoActions.info,page:location.href,quality:preferences.quality,requireAd:false,reuseAdEvidence:true},Date.now());
+    }
+    if(adwait.view().state!=='waiting')return;
     let video=videoActions.video;
     if(video.isConnected===false&&videoActions.root!==video&&videoActions.root.isConnected!==false){
       const replacements=[...videoActions.root.querySelectorAll('video')].filter(v=>v.isConnected!==false&&visible(rectOf(v)));
@@ -185,13 +191,21 @@
   function schedule(){routeChanged();for(const [card,item] of records)if(card.isConnected===false){item.ui.remove();records.delete(card);}if(timer===null)timer=setTimeout(()=>{timer=null;refresh();},400);}
   new MutationObserver(schedule).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['href','src','poster','data-ad','data-is-ad','aria-label']});
   chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
-    if(msg.type==='yvd-state'){states.set(msg.url,msg);paint();return;}
-    if(!['yvd-page-info','yvd-download-current'].includes(msg.type))return;
+    if(msg.type==='yvd-state'){recording?.accept(msg);states.set(msg.url,msg);paint();return;}
+    if(!['yvd-page-info','yvd-download-current','yvd-record-start','yvd-record-status','yvd-record-stop'].includes(msg.type))return;
     if(sender?.id!==chrome.runtime.id||sender?.url!==chrome.runtime.getURL('popup.html'))return;
+    if(msg.type==='yvd-record-status'){reply(recording?.status()||{state:'unsupported',text:'Обновите расширение.'});return;}
+    if(msg.type==='yvd-record-stop'){recording?.finish(false);reply({ok:true});return;}
     const current=currentInfo(),url=current?.url||YVD.publicURL(location.href);
+    if(msg.type==='yvd-record-start'){
+      if(!recording||current?.media==='audio'||/^https?:\/\/music\.yandex\./.test(location.href)){reply({error:'Запись просмотра предназначена для обычного видеоплеера.'});return;}
+      const videos=[...document.querySelectorAll('video')].filter(v=>{const r=rectOf(v);return r.width>=240&&r.height>=135&&visible(r)&&exposed(videoRoot(v),r)&&!YVA?.isAd(v);});
+      if(videos.length!==1){reply({error:'Нужен один видимый видеоплеер без рекламы. Откройте выбранный ролик.'});return;}
+      recording.start(videos[0],{url,title:current?.title||document.title,page:location.href}).then(reply);return true;
+    }
     if(msg.type==='yvd-page-info'){reply({supported:true,current,state:states.get(url)||null,cards:records.size,page:{url:YVD.publicURL(location.href),title:document.title.slice(0,200)}});return;}
     if(!url){reply({error:'Откройте публичную страницу с видео.'});return;}
-    chrome.runtime.sendMessage({type:active(states.get(url))?'yvd-cancel':'yvd-start',url,title:current?.title||document.title,quality:preferences.quality}).then(reply).catch(()=>reply({error:'Обновите страницу видео.'}));return true;
+    chrome.runtime.sendMessage({type:active(states.get(url))?'yvd-cancel':'yvd-start',url,title:current?.title||document.title,quality:preferences.quality}).then(result=>{if(result?.alreadyDownloaded)states.set(url,{status:'done',downloaded:true,filename:result.filename});paint();reply(result);}).catch(()=>reply({error:'Обновите страницу видео.'}));return true;
   });
   function syncStates(){chrome.runtime.sendMessage({type:'yvd-status'}).then(list=>{states.clear();for(const state of list||[])states.set(state.url,state);paint();}).catch(()=>{});}
   syncStates();
@@ -209,6 +223,6 @@
   document.addEventListener?.('loadedmetadata',schedule,true);document.addEventListener?.('load',e=>{if(e.target?.tagName==='IMG')schedule();},true);
   window.addEventListener('pagehide',clearControls);
   window.addEventListener('pageshow',schedule);
-  setInterval(()=>{if(routeChanged())schedule();else {tickAdWait();positionAll();}},250);
+  setInterval(()=>{recording?.tick(location.href,YVA?.isAd(videoActions?.video));if(routeChanged())schedule();else {tickAdWait();positionAll();}},250);
   refresh();
 })();

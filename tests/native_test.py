@@ -223,3 +223,26 @@ try:host.download_video(ydl,page,'http://127.0.0.1/a.mp4')
 except ValueError:pass
 else:raise AssertionError('private fallback accepted')
 assert ydl.calls==[page]
+
+# Recording writer: ordered WebM framing, same-source lock, no overwrite or false complete.
+import recording,base64
+with tempfile.TemporaryDirectory() as tmp:
+ target=Path(tmp);w=recording.Writer('https://example.com/video/1','../unsafe title',target)
+ try:recording.Writer('https://example.com/video/1','V',target)
+ except (OSError,BlockingIOError):pass
+ else:raise AssertionError('concurrent source lock failed')
+ chunk=b'\x1a\x45\xdf\xa3'+b'x'*200;w.append(0,base64.b64encode(chunk).decode())
+ try:w.append(0,base64.b64encode(chunk).decode())
+ except ValueError:pass
+ else:raise AssertionError('duplicate frame accepted')
+ file=Path(w.finish(False));assert file.parent==target.resolve() and 'фрагмент' in file.name and file.read_bytes()==chunk;w.close()
+ w=recording.Writer('https://example.com/video/1','../unsafe title',target);w.append(0,base64.b64encode(chunk).decode())
+ try:w.finish(False)
+ except FileExistsError:pass
+ else:raise AssertionError('existing recording overwritten')
+ w.close();assert file.read_bytes()==chunk and not list(target.glob('*.part'))
+ w=recording.Writer('https://example.com/video/2','V',target)
+ try:w.append(0,base64.b64encode(b'not a webm').decode())
+ except ValueError:pass
+ else:raise AssertionError('non-WebM accepted')
+ w.close()

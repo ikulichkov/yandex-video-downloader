@@ -10,7 +10,11 @@
     el('status').textContent=state?.status==='done'?(current?.media==='audio'?'✓ Трек сохранён':'✓ Видео сохранено'):state?.text||'';
     el('page-hint').textContent=current?'Кнопки у других роликов находятся на самой странице.':page?.cards?`Кнопок скачивания на странице: ${page.cards}. Нажмите кнопку у нужного ролика.`:'Откройте ролик по ссылке ниже. После обновления расширения перезагрузите вкладку.';
   }
-  async function readPage(){
+  let recordState='idle';
+  async function readRecording(){if(!el('record-view')||tabId===null)return;try{const value=await chrome.tabs.sendMessage(tabId,{type:'yvd-record-status'});recordState=value?.state||'idle';el('record-status').textContent=value?.text||'';el('record-view').textContent=['recording','starting','saving'].includes(recordState)?'Остановить и сохранить фрагмент':'Записать видео с начала';el('record-view').disabled=['starting','saving','unsupported'].includes(recordState);}catch{el('record-view').disabled=true;el('record-status').textContent='На этой странице запись недоступна.';}}
+  el('record-view')?.addEventListener('click',async()=>{el('record-view').disabled=true;try{const reply=await chrome.tabs.sendMessage(tabId,{type:['recording','starting','saving'].includes(recordState)?'yvd-record-stop':'yvd-record-start'});if(reply?.error)el('record-status').textContent=reply.error;else await readRecording();}catch{el('record-status').textContent='Обновите страницу видео.';}finally{el('record-view').disabled=false;}});
+  setInterval(readRecording,1000);
+  async function readPage(){readRecording();
     if(tabId===null){page=null;render();return;}
     try{page=await chrome.tabs.sendMessage(tabId,{type:'yvd-page-info'});}catch{page=null;}
     render();
@@ -20,7 +24,7 @@
     try{const result=await chrome.runtime.sendMessage({type:'yvd-helper-status'});helperReady=result?.status==='ready';if(el('helper-hint')){
       let outdated=false;
       if(helperReady&&/^\d+\.\d+\.\d+$/.test(result.version||'')){
-        const actual=result.version.split('.').map(Number),required=[2,3,2];
+        const actual=result.version.split('.').map(Number),required=[2,4,0];
         for(let i=0;i<3;i++)if(actual[i]!==required[i]){outdated=actual[i]<required[i];break;}
       }
       el('helper-hint').textContent=outdated?'Помощник '+result.version+': для новых функций обновите его — Windows: install-windows.cmd; macOS: install.command из нового архива.':helperReady?'':result?.text||'Установите локальный помощник: Windows — install-windows.cmd, macOS — install.command из архива расширения.';
@@ -93,9 +97,9 @@
         if(busy(job))action('Остановить','yvd-cancel-job');
         else{
           if(job.status!=='done')action('Повторить','yvd-retry-job');
-          if(job.status==='done'&&job.filename){action('Открыть','yvd-open-job');action('Показать в папке','yvd-reveal-job');}
+          if(['done','partial'].includes(job.status)&&job.filename){action('Открыть','yvd-open-job');action('Показать в папке','yvd-reveal-job');}
           action('Убрать из списка','yvd-remove-job');
-          if(job.status==='done'&&job.filename)action('Файл в корзину','yvd-remove-job',{trashFile:true});
+          if(['done','partial'].includes(job.status)&&job.filename)action('Файл в корзину','yvd-remove-job',{trashFile:true});
         }
         row.append(actions);list.append(row);
       }

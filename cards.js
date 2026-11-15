@@ -1,6 +1,7 @@
 /* Shared pure card extraction: never use video.src (Yandex thumbnail previews). */
 (function (root) {
   const hosts = new Set(['dzen.ru','rutube.ru','ok.ru','vk.com','vkvideo.ru','youtube.com','www.youtube.com','m.youtube.com','youtu.be']);
+  function downloadKey(value){const raw=publicURL(value);if(!raw)return null;const u=new URL(raw);u.hash='';for(const k of [...u.searchParams.keys()])if(/^utm_/i.test(k)||['fbclid','gclid','yclid'].includes(k.toLowerCase()))u.searchParams.delete(k);u.searchParams.sort();return u.href;}
   function isYouTubePage(value){try{const h=new URL(value).hostname.toLowerCase().replace(/\.$/,'');return h==='youtube.com'||h.endsWith('.youtube.com')||h==='youtu.be'||h.endsWith('.youtu.be');}catch{return false;}}
   function sourceURL(value) {
     try {
@@ -108,6 +109,6 @@
     }
     return Array.from(found,([element,info])=>({element,info}));
   }
-  root.YVD = {isYouTubePage,sourceURL,extract,publicURL,videoURL,currentVideo,genericCards,isAd};
+  root.YVD = {downloadKey,isYouTubePage,sourceURL,extract,publicURL,videoURL,currentVideo,genericCards,isAd};
   if(typeof module !== 'undefined') module.exports=root.YVD;
 })(typeof globalThis!=='undefined'?globalThis:this);
