@@ -5,18 +5,31 @@ const validLimit=value=>Number.isInteger(value)&&value>=1&&value<=20;
 const HOST='ru.local.yandex_video_downloader';
 importScripts('cards.js','updates.js');
 const allowedPage=value=>Boolean(YVD.publicURL(value))&&!YVD.isYouTubePage?.(value);
+const historyStatus=item=>{
+  const value=item.status||item.state?.status;
+  if(['complete','completed','success','finished','downloaded'].includes(value)||!value&&item.downloaded===true)return 'done';
+  if(['failed','failure','interrupted'].includes(value))return 'error';
+  return value;
+};
+let historyWrites=Promise.resolve();
+function writeHistory(action){
+  const next=historyWrites.then(action);
+  historyWrites=next.catch(()=>{});
+  return next;
+}
 const terminal=s=>['done','partial','error','cancelled','removed'].includes(s);
 const keyOf=url=>YVD.downloadKey?YVD.downloadKey(url):url;
 const findJob=url=>jobs.get(url)||[...jobs.values()].find(j=>keyOf(j.url)===keyOf(url));
 const findSaved=url=>downloaded.get(url)||[...downloaded.values()].find(j=>keyOf(j.url)===keyOf(url));
 const snapshot=j=>({url:j.url,title:j.title||'Видео',quality:j.quality||'best',kind:j.kind||'download',attempts:j.attempts||1,createdAt:j.createdAt,...j.state});
-function persist(){historyReady.then(()=>chrome.storage?.local?.set({downloadHistory:[...jobs.values()].slice(-100).map(snapshot),downloadedVideos:[...downloaded.values()].slice(-1000)})).catch(()=>{});}
+function persist(){historyReady.then(()=>writeHistory(()=>chrome.storage?.local?.set({downloadHistory:[...jobs.values()].map(snapshot),downloadedVideos:[...downloaded.values()].slice(-1000)}))).catch(()=>{});}
 const historyReady=(chrome.storage?.local?.get(['downloadHistory','downloadedVideos','maxConcurrentDownloads'])||Promise.resolve({})).then(data=>{
   if(!limitChanged)maxConcurrentDownloads=validLimit(data.maxConcurrentDownloads)?data.maxConcurrentDownloads:5;
   for(const item of (Array.isArray(data.downloadedVideos)?data.downloadedVideos:[]).slice(-1000))if(item&&YVD.publicURL(item.url))downloaded.set(item.url,{url:item.url,status:'done',downloaded:true,filename:typeof item.filename==='string'?item.filename:undefined,quality:item.quality});
-  for(const item of (Array.isArray(data.downloadHistory)?data.downloadHistory:[]).slice(-100)){
+  for(const item of (Array.isArray(data.downloadHistory)?data.downloadHistory:[])){
     if(!item||!YVD.publicURL(item.url))continue;
-    const state={url:item.url,status:terminal(item.status)?item.status:'error',text:terminal(item.status)?String(item.text||'').slice(0,300):'Загрузка прервана перезапуском браузера. Можно повторить.',filename:typeof item.filename==='string'?item.filename:undefined};
+    const status=historyStatus(item),saved=item.state||item;
+    const state={url:item.url,status:terminal(status)?status:'error',text:terminal(status)?String(saved.text||'').slice(0,300):'Загрузка прервана перезапуском браузера. Можно повторить.',filename:typeof saved.filename==='string'?saved.filename:undefined};
     if(state.status==='done')downloaded.set(item.url,{...state,downloaded:true,quality:item.quality});
     if(!jobs.has(item.url))jobs.set(item.url,{url:item.url,title:String(item.title||'Видео').slice(0,200),quality:item.quality,kind:item.kind||'download',attempts:item.attempts||1,createdAt:item.createdAt,active:false,tab:null,state});
   }
@@ -93,10 +106,26 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     if(!popup)return;
     chrome.runtime.sendNativeMessage(HOST,{action:msg.type==='yvd-helper-status'?'ping':'open-folder'}).then(reply).catch(error=>reply({status:'error',text:helperError(error)}));return true;
   }
-  if(['yvd-downloads','yvd-cancel-job','yvd-remove-job','yvd-retry-job','yvd-open-job','yvd-reveal-job'].includes(msg.type)){
+  if(['yvd-downloads','yvd-clear-history','yvd-cancel-job','yvd-remove-job','yvd-retry-job','yvd-open-job','yvd-reveal-job'].includes(msg.type)){
     if(!popup)return;
     historyReady.then(async()=>{
       if(msg.type==='yvd-downloads'){reply([...jobs.values()].map(snapshot).reverse());return;}
+      if(msg.type==='yvd-clear-history'){
+        const statuses=msg.group==='completed'?['done']:msg.group==='errors'?['error']:null;
+        if(!statuses){reply({error:'Неизвестная группа истории.'});return;}
+        await writeHistory(async()=>{
+          const removed=[];
+          for(const [key,job] of jobs)if(!job.active&&statuses.includes(job.state.status)){removed.push([key,job]);jobs.delete(key);}
+          try{
+            if(chrome.storage)await chrome.storage.local.set({downloadHistory:[...jobs.values()].map(snapshot)});
+            reply({ok:true,removed:removed.length,historyVersion:1});
+          }catch{
+            for(const [key,job] of removed)if(!jobs.has(key))jobs.set(key,job);
+            reply({error:'Не удалось сохранить историю. Попробуйте ещё раз.'});
+          }
+        });
+        return;
+      }
       const job=findJob(msg.url);if(!job){reply({error:'Загрузка не найдена.'});return;}
       if(['yvd-open-job','yvd-reveal-job'].includes(msg.type)){
         if(!['done','partial'].includes(job.state.status)||!job.state.filename){reply({error:'Файл ещё не сохранён.'});return;}

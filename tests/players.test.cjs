@@ -500,3 +500,139 @@ test('source-not-ready retries once only after a fresh source or ad transition',
  video.currentSrc='https://cdn.example/main2.mp4';clock=5000;video.currentTime=0;interval();clock=7000;video.currentTime=2;interval();await Promise.resolve();assert.equal(requests.filter(m=>m.type==='yvd-start').length,2);assert.equal(requests.at(-1).mediaUrl,video.currentSrc);
  receive({type:'yvd-state',url:page,status:'error',retryable:true,text:'Again'});video.currentSrc='https://cdn.example/main3.mp4';clock=9000;interval();clock=11000;video.currentTime=4;interval();assert.equal(requests.filter(m=>m.type==='yvd-start').length,2);
 });
+
+test('gallery watch links retain exact key and produce one control per preview',()=>{
+ const url='https://video.example/view_video.php?viewkey=sample_123';
+ assert.equal(YVD.videoURL(url),url);
+ for(const value of ['https://video.example/view_video.php','https://video.example/view_video.php?viewkey=','https://video.example/view_video.php?viewkey=a%20b','https://video.example/not_view_video.php?viewkey=a'])assert.equal(YVD.videoURL(value),null);
+ const rect={top:20,bottom:180,width:300,height:160};
+ const anchor={href:url,title:'Example',textContent:'Example',getClientRects:()=>[rect],getBoundingClientRect:()=>rect,closest:()=>null};
+ const card={tagName:'LI',querySelector:()=>({}),querySelectorAll:()=>[anchor],getBoundingClientRect:()=>rect,parentElement:{tagName:'BODY'}};anchor.parentElement=card;
+ const doc={URL:'https://video.example/gallery',querySelectorAll:s=>s==='a[href]'?[anchor]:[]};
+ const found=YVD.genericCards(doc);assert.equal(found.length,1);assert.equal(found[0].element,card);assert.equal(found[0].info.url,url);
+});
+
+test('history cleanup retains active and other statuses, saved file memory and native isolation',async()=>{
+ const id='cleanup',writes=[],native=[],ports=[];
+ const done={url:'https://example.com/watch/done',status:'done',filename:'/fixed/saved.mp4'},error={url:'https://example.com/watch/error',status:'error'},partial={url:'https://example.com/watch/partial',status:'partial'},cancelled={url:'https://example.com/watch/cancelled',status:'cancelled'};
+ const chrome={runtime:{id,getURL:p=>'chrome-extension://'+id+'/'+p,onMessage:event(),sendNativeMessage:async(h,m)=>{native.push(m);return {status:'done',exists:true}},connectNative(){const p={onMessage:event(),onDisconnect:event(),postMessage(){},disconnect(){}};ports.push(p);return p}},tabs:{onRemoved:event(),sendMessage:async()=>{}},storage:{local:{get:async()=>({downloadHistory:[done,error,partial,cancelled],downloadedVideos:[done]}),set:async x=>writes.push(x)}}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../background.js'),'utf8'),{chrome,URL,YVD,Map,Date,importScripts(){}});
+ const listener=chrome.runtime.onMessage.listeners[0],popup={id,url:chrome.runtime.getURL('popup.html')},page={id,url:vk,tab:{id:1}};
+ const call=(m,sender=popup)=>new Promise(resolve=>listener(m,sender,resolve));
+ let unauthorized=false;assert.equal(listener({type:'yvd-clear-history',group:'completed'},page,()=>unauthorized=true),undefined);assert.equal(unauthorized,false);
+ assert.ok((await call({type:'yvd-start',url:'https://example.com/watch/active'},page)).ok);
+ assert.equal((await call({type:'yvd-clear-history',group:'completed'})).removed,1);
+ assert.equal((await call({type:'yvd-clear-history',group:'errors'})).removed,1);
+ const list=await call({type:'yvd-downloads'});assert.deepEqual(Array.from(list,x=>x.status).sort(),['cancelled','partial','starting']);
+ assert.equal(native.length,0);assert.equal((await call({type:'yvd-status'},page)).some(x=>x.url===done.url&&x.downloaded),true);
+ assert.ok((await call({type:'yvd-start',url:done.url},page)).alreadyDownloaded);assert.equal(ports.length,1);
+ assert.ok((await call({type:'yvd-clear-history',group:'all'})).error);
+});
+
+test('popup history actions are compact labeled icons and bulk cleanup sends only selected group',async()=>{
+ const elements=new Map(),requests=[];
+ for(const id of ['video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','downloads','downloads-status','clear-completed','clear-errors'])elements.set(id,new El('div'));
+ let jobs=[{url:vk,title:'Saved',status:'done',filename:'/fixed/file.mp4'},{url:dzen,title:'Failed',status:'error'}];
+ const chrome={runtime:{getManifest:()=>({version:'2.4.0'}),sendMessage:async m=>{requests.push(m);return m.type==='yvd-downloads'?jobs:m.type==='yvd-clear-history'?{ok:true,removed:1,historyVersion:1}:{status:'ready'}}},tabs:{query:async()=>[],sendMessage:async()=>null}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../popup.js'),'utf8'),{document:{getElementById:id=>elements.get(id),createElement:tag=>new El(tag)},chrome,setInterval(){}});
+ await new Promise(r=>setImmediate(r));
+ const buttons=elements.get('downloads').children[0].children.at(-1).children;
+ assert.deepEqual(buttons.map(b=>b.attrs['aria-label']),['Открыть','Показать в папке','Убрать из списка','Файл в корзину']);
+ assert.ok(buttons.every(b=>b.className==='icon-action'&&b.innerHTML.includes('<svg')&&b.title===b.attrs['aria-label']));
+ jobs=jobs.filter(job=>job.status!=='done');await elements.get('clear-completed').listeners.click();assert.equal(elements.get('clear-completed').disabled,true);assert.equal(elements.get('clear-errors').disabled,false);assert.ok(requests.some(m=>m.type==='yvd-clear-history'&&m.group==='completed'));assert.ok(!requests.some(m=>m.trashFile));
+});
+
+test('legacy history beyond 100 rows clears durably and retains explicit cancellation and dedup',async()=>{
+ const id='legacy-history',native=[],original=[];
+ for(let i=0;i<130;i++)original.push({url:'https://example.com/watch/'+i,title:'Old '+i,status:i%2?'completed':'failed',filename:i%2?'/fixed/'+i+'.mp4':undefined});
+ original.push({url:'https://example.com/watch/nested',state:{status:'success',filename:'/fixed/nested.mp4'}});
+ original.push({url:'https://example.com/watch/interrupted',status:'interrupted'});
+ original.push({url:'https://example.com/watch/cancelled',status:'cancelled'});
+ original.push({url:'https://example.com/watch/partial',status:'partial'});
+ let data={downloadHistory:original,downloadedVideos:[{url:'https://example.com/watch/1',filename:'/fixed/1.mp4'}]};
+ function boot(){
+  const chrome={runtime:{id,getURL:p=>'chrome-extension://'+id+'/'+p,onMessage:event(),sendNativeMessage:async(h,m)=>{native.push(m);return {status:'done',exists:true}}},tabs:{onRemoved:event()},storage:{local:{get:async()=>structuredClone(data),set:async values=>{data={...data,...structuredClone(values)}}}}};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../background.js'),'utf8'),{chrome,URL,YVD,Map,Date,importScripts(){}});
+  const receive=chrome.runtime.onMessage.listeners[0],popup={id,url:chrome.runtime.getURL('popup.html')};
+  return m=>new Promise(resolve=>receive(m,popup,resolve));
+ }
+ let call=boot();
+ assert.equal((await call({type:'yvd-downloads'})).length,134);
+ const done=await call({type:'yvd-clear-history',group:'completed'});assert.equal(done.removed,66);assert.equal(done.historyVersion,1);
+ const errors=await call({type:'yvd-clear-history',group:'errors'});assert.equal(errors.removed,66);
+ assert.deepEqual(data.downloadHistory.map(x=>x.status).sort(),['cancelled','partial']);
+ assert.equal(data.downloadedVideos.length,1);assert.equal(native.length,0);
+ call=boot();assert.deepEqual(Array.from(await call({type:'yvd-downloads'}),x=>x.status).sort(),['cancelled','partial']);
+});
+
+test('popup reports stale worker cleanup response instead of success',async()=>{
+ const elements=new Map();
+ for(const id of ['video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','downloads','downloads-status','clear-completed','clear-errors'])elements.set(id,new El('div'));
+ const chrome={runtime:{getManifest:()=>({version:'2.4.1'}),sendMessage:async m=>m.type==='yvd-downloads'?[{url:vk,status:'done'}]:undefined},tabs:{query:async()=>[],sendMessage:async()=>null}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../popup.js'),'utf8'),{document:{getElementById:id=>elements.get(id),createElement:tag=>new El(tag)},chrome,setInterval(){}});
+ await new Promise(r=>setImmediate(r));
+ await elements.get('clear-completed').listeners.click();
+ assert.match(elements.get('downloads-status').textContent,/Очистка не подтверждена/);
+});
+
+test('failed history storage restores removed records for retry',async()=>{
+ const id='history-failure';let fail=true,data={downloadHistory:[{url:vk,status:'done'},{url:dzen,status:'error'}]};
+ const chrome={runtime:{id,getURL:p=>'chrome-extension://'+id+'/'+p,onMessage:event()},tabs:{onRemoved:event()},storage:{local:{get:async()=>structuredClone(data),set:async value=>{if(fail)throw new Error('disk');data={...data,...structuredClone(value)}}}}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../background.js'),'utf8'),{chrome,URL,YVD,Map,Date,importScripts(){}});
+ const receive=chrome.runtime.onMessage.listeners[0],sender={id,url:chrome.runtime.getURL('popup.html')},call=m=>new Promise(resolve=>receive(m,sender,resolve));
+ assert.ok((await call({type:'yvd-clear-history',group:'completed'})).error);
+ assert.equal((await call({type:'yvd-downloads'})).length,2);
+ fail=false;assert.equal((await call({type:'yvd-clear-history',group:'completed'})).removed,1);
+ assert.equal(data.downloadHistory.length,1);
+});
+
+test('gallery thumbnail and title tracking variants create one per-card control',()=>{
+ const image={alt:'Example card'},box={top:20,bottom:180,left:10,right:310,width:300,height:160};
+ const card={tagName:'LI',parentElement:{tagName:'BODY'},getBoundingClientRect:()=>box,querySelector:()=>image};
+ const links=['https://video.example/view_video.php?viewkey=key123&utm_source=thumbnail','https://video.example/view_video.php?viewkey=key123&tracking=title'].map((href,i)=>({href,title:i?'Title':'',textContent:i?'Title':'',parentElement:card,getClientRects:()=>[box],getBoundingClientRect:()=>box,querySelector:()=>i?null:image,closest:selector=>selector.includes('li.pcVideoListItem')?card:null}));
+ card.querySelectorAll=()=>links;
+ const result=YVD.genericCards({URL:'https://video.example/model/example',querySelectorAll:selector=>selector==='a[href]'?links:[]});
+ assert.equal(result.length,1);assert.equal(result[0].element,card);assert.equal(result[0].info.url,links[0].href);
+});
+
+test('thumbnail anchor fallback survives wrappers and related watch pages compare viewkey',()=>{
+ const box={top:20,bottom:180,width:300,height:160},image={alt:'Related'};
+ const anchor={href:'https://video.example/view_video.php?viewkey=other123',title:'Related',getClientRects:()=>[box],getBoundingClientRect:()=>box,querySelector:()=>image,closest:()=>null,parentElement:{tagName:'BODY'}};
+ const result=YVD.genericCards({URL:'https://video.example/view_video.php?viewkey=current123',querySelectorAll:selector=>selector==='a[href]'?[anchor]:[]});
+ assert.equal(result.length,1);assert.equal(result[0].element,anchor);
+ anchor.href='https://video.example/view_video.php?viewkey=current123';assert.equal(YVD.genericCards({URL:anchor.href,querySelectorAll:selector=>selector==='a[href]'?[anchor]:[]}).length,0);
+ anchor.href='https://video.example/view_video.php?viewkey=other123';anchor.closest=selector=>selector.includes('[data-ad=')?{}:null;
+ assert.equal(YVD.genericCards({URL:'https://video.example/gallery',querySelectorAll:selector=>selector==='a[href]'?[anchor]:[]}).length,0);
+});
+
+test('Numeric catalog links resolve to full item pages only on the intended host',()=>{
+ const url='https://poebyshki.cc/novideo/123-456.html';
+ assert.equal(YVD.videoURL(url+'?lang=ru'),url+'?lang=ru');
+ assert.equal(YVD.videoURL(url.replace('://','://www.')),url.replace('://','://www.'));
+ for(const x of ['https://poebyshki.cc/category/',url.replace('123','ad'),url.replace('.html','.html/more'),url.replace('.cc/','.cc.example/'),url.replace('://','://user@')])assert.equal(YVD.videoURL(x),null);
+ assert.equal(YVD.currentVideo({title:'Item'},url),null);
+ const player='https://vwfastdelivery.com/embed/123';
+ const frame=(src,name='')=>({getAttribute:()=>src,name});
+ const frames=[frame(player+'.example'),frame(player+'4','google_ads_iframe_1'),frame(player.replace('.com','.com.evil'))];
+ const doc={title:'Item',querySelectorAll:s=>s==='iframe[src]'?frames:[]};
+ assert.equal(YVD.currentVideo(doc,url),null);
+ frames.push(frame(player));
+ assert.deepEqual(YVD.currentVideo(doc,url),{url:player,title:'Item'});
+ frames.push(frame(player+'5'));
+ assert.equal(YVD.currentVideo(doc,url),null);
+});
+test('Catalog cards keep separate targets, ignore tags, ads and hover clips',()=>{
+ const page='https://poebyshki.cc/category/';
+ const card=id=>({href:'https://poebyshki.cc/novideo/'+id+'-456.html',matches:s=>s==='a.thumb__link',closest:()=>null,
+  getClientRects:()=>[{}],getBoundingClientRect:()=>({top:20,bottom:200}),
+  querySelector:s=>s==='img'?{alt:'Item '+id}:s==='.thumb__preview'?{}:null});
+ const a=card(123),b=card(456),ad=card(789);
+ ad.closest=s=>s.includes('data-ad=')?{}:null;
+ const clip={closest:s=>s==='a.thumb__link[href]'?a:null,src:'https://cdn.example/preview.webm'};
+ const doc={URL:page,querySelectorAll:s=>s==='a[href]'?[a,{...b,href:page},ad,b]:s==='video'?[clip]:[]};
+ assert.deepEqual(YVD.genericCards(doc).map(x=>x.info),[{url:a.href,title:'Item 123'},{url:b.href,title:'Item 456'}]);
+ assert.equal(YVD.isCatalogPreview(clip),true);
+ assert.equal(YVD.currentVideo(doc,page),null);
+ b.href=a.href;
+ assert.equal(YVD.genericCards({...doc,URL:a.href}).length,0);
+});

@@ -1,6 +1,17 @@
 (() => {
   if(YVD.isYouTubePage?.(location.href))return;
   const states=new Map(),records=new Map();
+  const players=new Map(),pending=new Set();
+  async function resolvePlayer(url){
+    const response=await fetch(url,{mode:'same-origin',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(12000)});
+    if(!response.ok)throw Error('item');
+    // Keep the fetched page inert. Never load its scripts, previews or frames.
+    const template=document.createElement('template');
+    template.innerHTML=await response.text();
+    const player=YVD.catalogPlayer(template.content);
+    if(!player)throw Error('player');
+    return player;
+  }
   const defaults={placement:'top-left',showCurrentPanel:false,quality:'best'};
   const placements=new Set(['separate','top-left','top-right','bottom-left','bottom-right']);
   let preferences={...defaults},host,root,panel,timer=null,scrollFrame=null;
@@ -15,7 +26,7 @@
   let videoActions=null,waitText='';
   function clearAdControls(){adwait?.cancel();videoActions?.ui.remove();videoActions=null;waitText='';}
   function clearControls(){recording?.abort('Запись отменена: страница закрыта или сменена.');clearAdControls();for(const item of records.values())item.ui.remove();records.clear();panel?.remove();panel=null;}
-  function routeChanged(){if(pageURL===location.href)return false;pageURL=location.href;clearControls();return true;}
+  function routeChanged(){if(pageURL===location.href)return false;pageURL=location.href;players.clear();clearControls();return true;}
   function exposed(card,box){
     if(card.isConnected===false||card.getClientRects?.().length===0)return false;
     if(typeof getComputedStyle==='function'){const style=getComputedStyle(card);if(style.visibility==='hidden'||style.visibility==='collapse'||style.display==='none')return false;}
@@ -44,6 +55,7 @@
     `;root.append(style);(document.documentElement||document.body).append(host);return root;
   }
   function render(ui,info,isPanel=false){
+    if(players.has(info.url))info={...info,url:players.get(info.url)};
     const state=states.get(info.url),signature=JSON.stringify([info,state,preferences.placement]);
     if(ui.dataset.signature===signature)return;
     ui.dataset.signature=signature;ui.replaceChildren();
@@ -64,8 +76,25 @@
       if(routeChanged()){schedule();return;}
       const item=[...records.values()].find(x=>x.ui===ui);
       if(item&&!bound(item)){if(ui.style)ui.style.display='none';schedule();return;}
-      try{const reply=await chrome.runtime.sendMessage({type:active(states.get(info.url))?'yvd-cancel':'yvd-start',url:info.url,title:info.title,quality:preferences.quality});if(reply?.alreadyDownloaded)states.set(info.url,{status:'done',downloaded:true,filename:reply.filename});else if(reply?.error)states.set(info.url,{status:'error',text:reply.error});}
-      catch{states.set(info.url,{status:'error',text:'Обновите страницу после обновления расширения.'});}
+      let target=info.url;
+      if(YVD.isCatalogURL?.(target)&&new URL(target).origin===location.origin){
+        if(pending.has(target))return;
+        pending.add(target);
+        const originalPage=location.href;
+        states.set(target,{text:'Ищу плеер…'});paint();
+        try{
+          target=await resolvePlayer(info.url);
+        }catch{
+          states.set(info.url,{status:'error',text:'Не удалось найти плеер. Откройте ролик и повторите.'});
+          paint();return;
+        }finally{pending.delete(info.url);}
+        states.delete(info.url);
+        if(location.href!==originalPage||item?.card.href&&item.card.href!==info.url)return;
+        players.set(info.url,target);
+        if(active(states.get(target))){paint();return;}
+      }
+      try{const reply=await chrome.runtime.sendMessage({type:active(states.get(target))?'yvd-cancel':'yvd-start',url:target,title:info.title,quality:preferences.quality});if(reply?.alreadyDownloaded)states.set(target,{status:'done',downloaded:true,filename:reply.filename});else if(reply?.error)states.set(target,{status:'error',text:reply.error});}
+      catch{states.set(target,{status:'error',text:'Обновите страницу после обновления расширения.'});}
       paint();
     });
     const status=document.createElement('span');status.className='status';status.setAttribute('aria-live','polite');
@@ -131,7 +160,7 @@
   function syncVideoActions(){
     if(!adwait||/^https?:\/\/music\.yandex\./.test(location.href)){clearAdControls();return;}
     if(adwait.view().state==='waiting'&&videoActions)return;
-    const candidates=[...document.querySelectorAll('video')].filter(v=>{const r=rectOf(v);return r.width>=240&&r.height>=135&&visible(r)&&exposed(videoRoot(v),r)&&!v.closest?.('.VideoSnippet,[data-testid="video_card_layout"]');});
+    const candidates=[...document.querySelectorAll('video')].filter(v=>{const r=rectOf(v);return r.width>=240&&r.height>=135&&visible(r)&&exposed(videoRoot(v),r)&&!YVD.isCatalogPreview?.(v)&&!v.closest?.('.VideoSnippet,[data-testid="video_card_layout"]');});
     const current=YVD.currentVideo(document,location.href);
     if(!candidates.length||!current&&candidates.length!==1){clearAdControls();return;}
     candidates.sort((a,b)=>rectOf(b).width*rectOf(b).height-rectOf(a).width*rectOf(a).height);

@@ -1,6 +1,6 @@
 (() => {
   const el=id=>document.getElementById(id);
-  let tabId=null,helperReady=false,page=null,downloadsSignature='';
+  let tabId=null,helperReady=false,page=null,downloadsSignature='',cleanupBusy=false;
   const busy=s=>['starting','progress','processing'].includes(s?.status);
   function render(){
     const current=page?.current,state=page?.state,canTry=Boolean(current||page?.page?.url);
@@ -82,24 +82,53 @@
     });
   }
   checkHelper();
+  const actionIcons={
+    stop:'<rect x="7" y="7" width="10" height="10" rx="1"/>',
+    retry:'<path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/>',
+    open:'<path d="m9 5 10 7-10 7Z"/>',
+    folder:'<path d="M3 7V5h6l2 2h10v12H3Z"/>',
+    remove:'<path d="m7 7 10 10M17 7 7 17"/>',
+    trash:'<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/>'
+  };
+  function iconButton(label,icon){
+    const button=document.createElement('button');button.type='button';button.className='icon-action';
+    button.title=label;button.setAttribute('aria-label',label);
+    button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">'+actionIcons[icon]+'</svg>';
+    return button;
+  }
+  for(const [id,group] of [['clear-completed','completed'],['clear-errors','errors']]){
+    el(id)?.addEventListener('click',async()=>{
+      if(cleanupBusy)return;cleanupBusy=true;
+      for(const buttonId of ['clear-completed','clear-errors'])if(el(buttonId))el(buttonId).disabled=true;
+      try{
+        const result=await chrome.runtime.sendMessage({type:'yvd-clear-history',group});
+        if(!result?.error&&(result?.ok!==true||result.historyVersion!==1||!Number.isInteger(result.removed)||result.removed<0))throw new Error('history-worker-outdated');
+        el('downloads-status').textContent=result?.error||(result?.removed?'Убрано записей: '+result.removed+'. Файлы сохранены.':'Подходящих записей нет.');
+        downloadsSignature='';await readDownloads();
+      }catch{el('downloads-status').textContent='Очистка не подтверждена. Обновите расширение в браузере и откройте его заново.';}
+      finally{cleanupBusy=false;downloadsSignature='';await readDownloads();}
+    });
+  }
   async function readDownloads(){
     const list=el('downloads');if(!list)return;
     try{
       const jobs=await chrome.runtime.sendMessage({type:'yvd-downloads'});if(!Array.isArray(jobs))return;
       const signature=JSON.stringify(jobs);if(signature===downloadsSignature)return;downloadsSignature=signature;list.replaceChildren();
+      if(el('clear-completed'))el('clear-completed').disabled=cleanupBusy||!jobs.some(job=>job.status==='done'&&!busy(job));
+      if(el('clear-errors'))el('clear-errors').disabled=cleanupBusy||!jobs.some(job=>job.status==='error'&&!busy(job));
       if(!jobs.length){list.textContent='Загрузок пока нет.';return;}list.textContent='';
       for(const job of jobs){
         const row=document.createElement('div');row.className='download-item';
         const title=document.createElement('p');title.textContent=job.title||'Видео';row.append(title);
         const state=document.createElement('p');state.className='muted';state.textContent=job.status==='done'?'✓ Сохранено':job.status==='cancelled'?'Остановлено':job.text||job.status;row.append(state);
         const actions=document.createElement('div');actions.className='download-actions';
-        function action(label,type,extra={}){const button=document.createElement('button');button.textContent=label;button.addEventListener('click',async()=>{button.disabled=true;try{const result=await chrome.runtime.sendMessage({type,url:job.url,...extra});el('downloads-status').textContent=result?.error||'';downloadsSignature='';await readDownloads();}catch{el('downloads-status').textContent='Не удалось выполнить действие.';}finally{button.disabled=false;}});actions.append(button);}
-        if(busy(job))action('Остановить','yvd-cancel-job');
+        function action(label,icon,type,extra={}){const button=iconButton(label,icon);button.addEventListener('click',async()=>{button.disabled=true;try{const result=await chrome.runtime.sendMessage({type,url:job.url,...extra});el('downloads-status').textContent=result?.error||'';downloadsSignature='';await readDownloads();}catch{el('downloads-status').textContent='Не удалось выполнить действие.';}finally{button.disabled=false;}});actions.append(button);}
+        if(busy(job))action('Остановить','stop','yvd-cancel-job');
         else{
-          if(job.status!=='done')action('Повторить','yvd-retry-job');
-          if(['done','partial'].includes(job.status)&&job.filename){action('Открыть','yvd-open-job');action('Показать в папке','yvd-reveal-job');}
-          action('Убрать из списка','yvd-remove-job');
-          if(['done','partial'].includes(job.status)&&job.filename)action('Файл в корзину','yvd-remove-job',{trashFile:true});
+          if(job.status!=='done')action('Повторить','retry','yvd-retry-job');
+          if(['done','partial'].includes(job.status)&&job.filename){action('Открыть','open','yvd-open-job');action('Показать в папке','folder','yvd-reveal-job');}
+          action('Убрать из списка','remove','yvd-remove-job');
+          if(['done','partial'].includes(job.status)&&job.filename)action('Файл в корзину','trash','yvd-remove-job',{trashFile:true});
         }
         row.append(actions);list.append(row);
       }
