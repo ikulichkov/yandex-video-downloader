@@ -77,8 +77,8 @@ test('manifest identity retained; code parses; exact requested video pages cover
  const manifest=JSON.parse(fs.readFileSync(require.resolve('../manifest.json'),'utf8'));
  const crypto=require('node:crypto'),hex=crypto.createHash('sha256').update(Buffer.from(manifest.key,'base64')).digest('hex').slice(0,32);
  assert.equal([...hex].map(x=>String.fromCharCode(97+parseInt(x,16))).join(''),'hdokhbookocbnojobgeihfenlfgkfchh');
- assert.deepEqual(manifest.permissions,['nativeMessaging','storage','alarms']);
- assert.deepEqual(manifest.host_permissions,['https://raw.githubusercontent.com/*']);
+ assert.deepEqual(manifest.permissions,['nativeMessaging','storage','alarms','declarativeNetRequestWithHostAccess','downloads']);
+ assert.deepEqual(manifest.host_permissions,['https://raw.githubusercontent.com/*','https://xvideos.com/*','https://www.xvideos.com/*','https://xv-ru.com/*','https://www.xv-ru.com/*']);
  assert.ok(manifest.content_scripts[0].matches.includes('https://*/*'));
  for(const file of ['cards.js','content.js','background.js'])new vm.Script(fs.readFileSync(require.resolve('../'+file),'utf8'));
 });
@@ -120,7 +120,8 @@ test('popup native commands require exact own popup sender, never accept an inpu
 });
 test('popup shows current video, forwards download/cancel, probes helper and opens fixed folder',async()=>{
  const elements=new Map(),requests=[];let poll;
- for(const id of ['video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','placement','show-current-panel','settings-status'])elements.set(id,new El('div'));
+ for(const id of ['batch','search','filter','counts','video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','placement','show-current-panel','settings-status'])elements.set(id,new El('div'));
+ elements.get('search').value='';elements.get('filter').value='';
  const doc={getElementById:id=>elements.get(id)},page={supported:true,current:{url:vk,title:'Текущий VK'},state:null};
  const chrome={runtime:{getManifest:()=>({version:'1.2.0'}),sendMessage:async msg=>{requests.push(msg);return {status:msg.type==='yvd-helper-status'?'ready':'done'}}},tabs:{query:async q=>{assert.deepEqual(JSON.parse(JSON.stringify(q)),{active:true,currentWindow:true});return[{id:9}]},sendMessage:async(id,msg)=>{assert.equal(id,9);requests.push(msg);if(msg.type==='yvd-page-info')return page;page.state={status:page.state?'cancelled':'progress',text:'Скачивание…'};return{ok:true}}}};
  chrome.storage={local:{get:async()=>({placement:'top-left',showCurrentPanel:false}),set:async value=>requests.push({settings:value})}};
@@ -218,7 +219,8 @@ test('version checks compare numeric components, cache safely, reject invalid me
 
 test('popup offers update archive and persists user quality',async()=>{
  const elements=new Map(),requests=[];
- for(const id of ['video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','placement','show-current-panel','settings-status','quality','helper-hint','update-status','check-update','download-update'])elements.set(id,new El('div'));
+ for(const id of ['batch','search','filter','counts','video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','placement','show-current-panel','settings-status','quality','helper-hint','update-status','check-update','download-update'])elements.set(id,new El('div'));
+ elements.get('search').value='';elements.get('filter').value='';
  const chrome={runtime:{getManifest:()=>({version:'2.1.0'}),sendMessage:async m=>{requests.push(m);return m.type==='yvd-check-update'?{status:'ok',available:true,current:'2.1.0',latest:'2.2.0',archive:'https://evil.example/'}:{status:'ready',version:'2.2.1'}}},tabs:{query:async()=>[],sendMessage:async()=>null},storage:{local:{get:async()=>({placement:'top-left',showCurrentPanel:false,quality:'720'}),set:async m=>requests.push(m)}}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../popup.js'),'utf8'),{document:{getElementById:id=>elements.get(id)},chrome,setInterval(){}});
  await new Promise(r=>setImmediate(r));assert.equal(elements.get('quality').value,'720');assert.ok(elements.get('helper-hint').textContent.includes('2.2.1'));assert.ok(elements.get('helper-hint').textContent.includes('install-windows.cmd'));assert.equal(elements.get('download-update').hidden,false);assert.equal(elements.get('download-update').href,'https://github.com/ikulichkov/yandex-video-downloader/archive/refs/heads/main.zip');
@@ -309,7 +311,8 @@ test('concurrency defaults to five; saved/live limits gate starts atomically wit
 
 test('popup loads default-five concurrency and saves only valid whole values',async()=>{
  const elements=new Map(),writes=[];
- for(const id of ['video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','max-concurrent-downloads','concurrency-status'])elements.set(id,new El('div'));
+ for(const id of ['batch','search','filter','counts','video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','max-concurrent-downloads','concurrency-status'])elements.set(id,new El('div'));
+ elements.get('search').value='';elements.get('filter').value='';
  const chrome={runtime:{getManifest:()=>({version:'2.2.5'}),sendMessage:async()=>({status:'ready'})},tabs:{query:async()=>[]},storage:{local:{get:async defaults=>defaults,set:async v=>writes.push(v)}}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../popup.js'),'utf8'),{document:{getElementById:id=>elements.get(id)},chrome,setInterval(){}});
  await new Promise(r=>setImmediate(r));const input=elements.get('max-concurrent-downloads');assert.equal(Number(input.value),5);
@@ -531,7 +534,8 @@ test('history cleanup retains active and other statuses, saved file memory and n
 
 test('popup history actions are compact labeled icons and bulk cleanup sends only selected group',async()=>{
  const elements=new Map(),requests=[];
- for(const id of ['video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','downloads','downloads-status','clear-completed','clear-errors'])elements.set(id,new El('div'));
+ for(const id of ['batch','search','filter','counts','video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','downloads','downloads-status','clear-completed','clear-errors'])elements.set(id,new El('div'));
+ elements.get('search').value='';elements.get('filter').value='';
  let jobs=[{url:vk,title:'Saved',status:'done',filename:'/fixed/file.mp4'},{url:dzen,title:'Failed',status:'error'}];
  const chrome={runtime:{getManifest:()=>({version:'2.4.0'}),sendMessage:async m=>{requests.push(m);return m.type==='yvd-downloads'?jobs:m.type==='yvd-clear-history'?{ok:true,removed:1,historyVersion:1}:{status:'ready'}}},tabs:{query:async()=>[],sendMessage:async()=>null}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../popup.js'),'utf8'),{document:{getElementById:id=>elements.get(id),createElement:tag=>new El(tag)},chrome,setInterval(){}});
@@ -567,7 +571,8 @@ test('legacy history beyond 100 rows clears durably and retains explicit cancell
 
 test('popup reports stale worker cleanup response instead of success',async()=>{
  const elements=new Map();
- for(const id of ['video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','downloads','downloads-status','clear-completed','clear-errors'])elements.set(id,new El('div'));
+ for(const id of ['batch','search','filter','counts','video-title','download','status','page-hint','helper','check-helper','folder','folder-status','version','downloads','downloads-status','clear-completed','clear-errors'])elements.set(id,new El('div'));
+ elements.get('search').value='';elements.get('filter').value='';
  const chrome={runtime:{getManifest:()=>({version:'2.4.1'}),sendMessage:async m=>m.type==='yvd-downloads'?[{url:vk,status:'done'}]:undefined},tabs:{query:async()=>[],sendMessage:async()=>null}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../popup.js'),'utf8'),{document:{getElementById:id=>elements.get(id),createElement:tag=>new El(tag)},chrome,setInterval(){}});
  await new Promise(r=>setImmediate(r));
@@ -635,4 +640,107 @@ test('Catalog cards keep separate targets, ignore tags, ads and hover clips',()=
  assert.equal(YVD.currentVideo(doc,page),null);
  b.href=a.href;
  assert.equal(YVD.genericCards({...doc,URL:a.href}).length,0);
+});
+
+test('XVideos and RedTube catalogs target the full videos once per card',()=>{
+ const samples=[
+  ['https://www.xvideos.com/pornstars/example','https://www.xvideos.com/video.sample123/synthetic','thumb-block'],
+  ['https://ru.redtube.com/pornstar/example?page=6','https://ru.redtube.com/123456789','video-box'],
+ ];
+ for(const [page,watch,cls] of samples){
+  const box={top:10,bottom:160,width:300,height:150},img={alt:'Synthetic video'};
+  const body={tagName:'BODY'},card={tagName:'DIV',parentElement:body,getBoundingClientRect:()=>box,querySelector:()=>img};
+  const anchors=['?from=thumbnail','?from=title'].map((q,i)=>({href:watch+q,title:i?'Title':'',parentElement:card,querySelector:()=>i?null:img,getClientRects:()=>[box],getBoundingClientRect:()=>box,closest:s=>s.includes(cls)?card:null}));
+  card.querySelectorAll=()=>anchors;
+  const previews=[1,2].map(i=>({src:'https://cdn.example/preview'+i+'.mp4',getClientRects:()=>[box],parentElement:card,closest:s=>s.includes(cls)?card:null}));
+  const doc={URL:page,title:'Catalog',querySelectorAll:s=>s==='video'?previews:s==='a[href]'?anchors:[]};
+  assert.equal(YVD.videoURL(page),null);
+  assert.equal(YVD.videoURL(watch),watch);
+  assert.equal(YVD.currentVideo(doc,page),null);
+  assert.equal(YVD.isCatalogPreview(previews[0]),true);
+  assert.deepEqual(YVD.genericCards(doc),[{element:card,info:{url:anchors[0].href,title:'Synthetic video'}}]);
+  assert.deepEqual(YVD.currentVideo({title:'Video'},watch),{url:watch,title:'Video'});
+ }
+ for(const url of ['https://www.xvideos.com.example/video.sample123/title','https://ru.redtube.com.example/123456789','https://www.xvideos.com/tag/example','https://ru.redtube.com/channels/123456789','https://ru.redtube.com:8443/123456789','https://user@xvideos.com/video.sample123/title']){
+  assert.equal(YVD.videoURL(url),null);
+ }
+});
+
+test('XVideos and RedTube use a compact title control even with floating panel enabled and ads playing',async()=>{
+ for(const page of ['https://www.xvideos.com/video.sample123/synthetic','https://ru.redtube.com/123456789']){
+  const A=require('../adwait.js'),body=new El('body'),video=new El('video'),title=new El('h2'),requests=[];
+  const watchSelector=page.includes('xvideos')?'h2.page-title':'h1.video_page_title';
+  const loc={href:page};let tick;
+  body.append(title,video);
+  video.getBoundingClientRect=()=>({left:20,top:100,right:660,bottom:460,width:640,height:360});
+  video.closest=s=>s.includes('.vjs-ad-playing')?{}:null;
+  const doc={URL:page,body,title:'Content',createElement:t=>new El(t),querySelectorAll:s=>s==='video'?[video]:[],querySelector:s=>s.includes(watchSelector)?title:null,addEventListener(){}};
+  const chrome={runtime:{onMessage:{addListener(){}},sendMessage:async m=>{requests.push(m);return m.type==='yvd-status'?[]:{ok:true}}},storage:{local:{get:async()=>({showCurrentPanel:true})}}};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../content.js'),'utf8'),{document:doc,chrome,location:loc,window:{addEventListener(){}},MutationObserver:class{observe(){}},setTimeout(){},setInterval:f=>tick=f,YVD,YVA:A});
+  await Promise.resolve();
+  const slot=title.children[0],action=slot.shadowRoot.children[1],button=action.children[0].children[0];
+  assert.equal(action.className,'inline-action');
+  assert.equal(button.textContent,'↓ Скачать');
+  assert.equal(action.style.top,undefined);
+  assert.equal(findUI(body,'yvd-current'),undefined);
+  await button.listeners.click({preventDefault(){},stopPropagation(){}});
+  assert.equal(requests.some(m=>m.type==='yvd-start'),false);
+  assert.equal(action.children[0].children[0].textContent,'Отменить ожидание');
+  loc.href='https://example.com/elsewhere';
+  tick();
+  assert.equal(title.children.length,0);
+ }
+});
+
+test('XVideos performer click-through cards normalize to direct watch pages, with no profile preview fallback',()=>{
+ const page='https://www.xvideos.com/pornstars/example#_tabVideos,views';
+ const redirect='https://www.xvideos.com/prof-video-click/pornstar/example/sample123/synthetic';
+ const watch='https://www.xvideos.com/video.sample123/synthetic';
+ const box={top:10,bottom:160,width:300,height:150},img={alt:'Synthetic video'};
+ const card={tagName:'DIV',parentElement:{tagName:'BODY'},getBoundingClientRect:()=>box,querySelector:()=>img};
+ const links=[redirect+'?from=thumb',watch].map(href=>({href,title:'Example',parentElement:card,querySelector:()=>img,getClientRects:()=>[box],getBoundingClientRect:()=>box,closest:s=>s.includes('thumb-block')?card:null}));
+ card.querySelectorAll=()=>links;
+ const previews=[1,2].map(i=>({src:'https://cdn.example/profile-preview'+i+'.mp4',getClientRects:()=>[box],parentElement:card,closest:()=>null}));
+ const doc={URL:page,querySelector:()=>null,querySelectorAll:s=>s==='video'?previews:s==='a[href]'?links:[]};
+ assert.deepEqual(YVD.genericCards(doc),[{element:card,info:{url:watch,title:'Example'}}]);
+ assert.equal(YVD.currentVideo(doc,page),null);
+ assert.equal(YVD.currentVideo(doc,'https://ru.redtube.com/pornstar/example?page=6'),null);
+ for(const u of [redirect.replace('.com/','.com.example/'),redirect.replace('/pornstar/','/channel/'),redirect.replace('/sample123/','/../'),redirect+'/extra'])assert.equal(YVD.videoURL(u),null);
+});
+
+test('English navigation header is limited to top-level HTTPS XVideos main domains',()=>{
+ const manifest=require('../manifest.json');
+ const entry=manifest.declarative_net_request.rule_resources[0];
+ assert.ok(entry.enabled);
+ assert.ok(manifest.permissions.includes('declarativeNetRequestWithHostAccess'));
+ assert.deepEqual(manifest.host_permissions.filter(p=>p.includes('xvideos')),['https://xvideos.com/*','https://www.xvideos.com/*']);
+ const [rule,...other]=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'..',entry.path),'utf8'));
+ assert.equal(other.length,0);
+ assert.deepEqual(rule.condition.resourceTypes,['main_frame']);
+ assert.deepEqual(rule.action,{type:'modifyHeaders',requestHeaders:[{header:'accept-language',operation:'set',value:'en-US,en;q=0.9'}]});
+ const match=new RegExp(rule.condition.regexFilter);
+ for(const host of ['xvideos.com','www.xvideos.com'])assert.ok(match.test('https://'+host+'/pornstars/example#_tabVideos,rating'));
+ for(const u of ['http://www.xvideos.com/','https://fr.xvideos.com/','https://www.xv-ru.com/','https://ru.redtube.com/','https://www.xvideos.com.example/','https://www.xvideos.com:8443/','https://www.xvideos.com@example.org/','https://example.org/www.xvideos.com/'])assert.equal(match.test(u),false);
+});
+
+test('XVideos mirror recovery sets English once and restores path, query and hash without taking over other navigation',()=>{
+ const onUpdated=event(),onRemoved=event(),updates=[];
+ const chrome={runtime:{id:'recovery',getURL:p=>'chrome-extension://recovery/'+p,onMessage:event()},tabs:{onRemoved,onUpdated,update:async(id,opts)=>updates.push([id,opts.url])}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../background.js'),'utf8'),{chrome,YVD,Map,Date,URL,importScripts(){}});
+ const mirror='https://www.xv-ru.com/pornstars/example?view=all#_tabVideos,rating';
+ const main=mirror.replace('www.xv-ru','www.xvideos');
+ const home='https://www.xvideos.com/',selected=home+'change-language/en';
+ const emit=(id,url,update={},pendingUrl)=>onUpdated.listeners[0](id,update,{url,pendingUrl});
+ emit(10,mirror,{url:mirror});
+ emit(10,mirror,{status:'complete'},selected);
+ emit(10,selected,{url:selected});
+ emit(10,home,{status:'complete'});
+ emit(10,mirror,{status:'complete'});
+ assert.deepEqual(updates,[[10,selected],[10,main]]);
+ for(const url of ['https://www.xv-ru.com.example/','http://www.xv-ru.com/','https://www.xv-ru.com:8443/','https://ru.redtube.com/','https://www.xv-ru.com/change-language/ru'])emit(12,url,{url});
+ assert.equal(updates.length,2);
+ const apex=mirror.replace('www.xv-ru','xv-ru');emit(11,apex,{status:'complete'});
+ emit(11,home,{status:'complete'},'https://example.org/new-user-navigation');
+ emit(11,'https://example.org/new-user-navigation',{status:'complete'});
+ assert.deepEqual(updates,[[10,selected],[10,main],[11,selected]]);
 });

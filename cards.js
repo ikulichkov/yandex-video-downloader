@@ -61,15 +61,58 @@
     }
     return urls.size===1?[...urls][0]:null;
   }
+  const xvideosCard = '.thumb-block[data-eid]';
+  const redtubeCard = 'li[data-testid="video-box"][data-video-id],li.js_thumbContainer[data-video-id]';
+  function gallerySite(u) {
+    if(u.port)return null;
+    const h=u.hostname;
+    if(h==='xvideos.com'||h.endsWith('.xvideos.com')||h==='xv-ru.com'||h==='www.xv-ru.com')return 'xvideos';
+    if(h==='redtube.com'||h.endsWith('.redtube.com'))return 'redtube';
+    return null;
+  }
+  function galleryWatch(u) {
+    const site=gallerySite(u);
+    if(site==='xvideos'){
+      const wrapper=/^\/prof-video-click\/pornstar\/[a-z0-9_-]+\/([a-z0-9]+)\/([^/]+)\/?$/i.exec(u.pathname);
+      const item=/^\/video\.([a-z0-9]+)(?:\/[^/]+)?\/?$/i.exec(u.pathname);
+      if(item||wrapper){
+        const key=u.origin+'/video.'+(item||wrapper)[1];
+        return {key,card:xvideosCard,title:'h2.page-title,h1.page-title',target:wrapper?key+'/'+wrapper[2]:u.href};
+      }
+    }
+    if(site==='redtube'){
+      const item=/^\/(\d+)\/?$/.exec(u.pathname);
+      if(item)return {key:u.origin+'/'+item[1],card:redtubeCard,title:'h1[data-testid="video_title"],h1.video_page_title'};
+    }
+    return null;
+  }
+  function isGalleryProfile(value) {
+    const url=publicURL(value);
+    if(!url)return false;
+    const u=new URL(url),site=gallerySite(u);
+    return site==='xvideos'?/^\/pornstars\/[^/]+(?:\/|$)/.test(u.pathname)
+      :site==='redtube'&&/^\/pornstar\/[^/]+(?:\/|$)/.test(u.pathname);
+  }
+  function inlineActionTitle(value) {
+    const url=publicURL(value);
+    return url?galleryWatch(new URL(url))?.title||null:null;
+  }
   function isCatalogPreview(video) {
-    const link=video.closest?.('a.thumb__link[href]');
+    const link=video.closest?.('a.thumb__link[href]')||video.closest?.('a[href]');
     const url=link && publicURL(link.href);
-    return !!url && isCatalogItem(new URL(url));
+    if(url&&(isCatalogItem(new URL(url))||galleryWatch(new URL(url))))return true;
+    // Some hover players are injected beside their thumbnail anchor.
+    const card=video.closest?.(xvideosCard+','+redtubeCard);
+    return Array.from(card?.querySelectorAll?.('a[href]')||[]).some(a=>{
+      const target=publicURL(a.href);
+      return !!target&&!!galleryWatch(new URL(target));
+    });
   }
   function videoURL(value) {
     const url=publicURL(value);if(!url)return null;
     const u=new URL(url);
     if(isCatalogItem(u))return url;
+    const gallery=galleryWatch(u);if(gallery)return gallery.target||url;
     if(u.pathname==='/view_video.php'&&/^[A-Za-z0-9_-]{1,128}$/.test(u.searchParams.get('viewkey')||''))return url;
     if(/^\/(?:video|videos)\/(?:search|trends|feed|catalog)\/?$/.test(u.pathname))return null;
     if(/\.(mp4|webm|mov|m4v|m3u8|mpd)(?:$|[?#])/i.test(url))return url;
@@ -89,7 +132,7 @@
       }
       return null;
     }
-    if(!publicURL(pageURL))return null;
+    if(!publicURL(pageURL)||isGalleryProfile(pageURL))return null;
     if(isCatalogItem(page)){
       const url=catalogPlayer(doc);
       return url?{url,title:pageTitle(doc)}:null;
@@ -111,7 +154,7 @@
     const url=videoURL(value);if(!url)return null;
     const u=new URL(url);
     if(u.pathname==='/view_video.php')return u.origin+u.pathname+'?viewkey='+u.searchParams.get('viewkey');
-    return downloadKey(url);
+    return galleryWatch(u)?.key||downloadKey(url);
   }
   function genericCards(doc) {
     const found=new Map();let checked=0;
@@ -132,7 +175,8 @@
         found.set(anchor,{url,title});
         continue;
       }
-      const known=anchor.closest?.('li.pcVideoListItem,li.videoBox,li[data-video-vkey]');
+      const gallery=galleryWatch(new URL(url));
+      const known=anchor.closest?.('li.pcVideoListItem,li.videoBox,li[data-video-vkey]')||(gallery&&anchor.closest?.(gallery.card));
       let node=anchor.parentElement,chosen=null;
       if(known&&!isAd(known)&&known.querySelector(imageSelector)){
         const keys=new Set(Array.from(known.querySelectorAll('a[href]')).map(a=>cardKey(a.href)).filter(Boolean));
@@ -150,13 +194,13 @@
       }
       if(chosen&&!found.has(chosen))found.set(chosen,{url,title:(anchor.title||anchor.textContent?.trim()||chosen.querySelector('img')?.alt||'Видео').slice(0,200)});
     }
-    const videos=Array.from(doc.querySelectorAll('video')).filter(v=>v.getClientRects?.().length&&!isAd(v));
+    const videos=isGalleryProfile(doc.URL)?[]:Array.from(doc.querySelectorAll('video')).filter(v=>v.getClientRects?.().length&&!isAd(v)&&!isCatalogPreview(v));
     if(videos.length>1)for(const video of videos){
       const url=publicURL(video.currentSrc||video.src);const element=video.parentElement;
       if(url&&element&&!video.closest?.('.VideoSnippet,[data-testid="video_card_layout"],a'))found.set(element,{url,title:video.title||pageTitle(doc)});
     }
     return Array.from(found,([element,info])=>({element,info}));
   }
-  root.YVD = {downloadKey,isYouTubePage,sourceURL,extract,publicURL,videoURL,currentVideo,genericCards,isAd,isCatalogPreview,isCatalogURL,catalogPlayer};
+  root.YVD = {downloadKey,isYouTubePage,sourceURL,extract,publicURL,videoURL,currentVideo,genericCards,isGalleryProfile,inlineActionTitle,isAd,isCatalogPreview,isCatalogURL,catalogPlayer};
   if(typeof module !== 'undefined') module.exports=root.YVD;
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -1,21 +1,34 @@
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const assert = require('node:assert/strict');
 const {chromium} = require(process.env.PW_MODULE || 'playwright');
-const source = path.resolve(__dirname,'../DEV-2.5.0');
+const source = path.resolve(__dirname,'..');
 const url = 'https://music.yandex.ru/playlists/ed.6f6e95ff-b531-9b74-129e-08565c78506b';
 (async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(),'playlist-check-'));
   const ext = path.join(temp,'extension');
   let ctx;
   try {
-    fs.cpSync(source,ext,{recursive:true,filter:f=>path.basename(f)!=='_metadata'});
+    fs.mkdirSync(ext);
+    for(const name of fs.readdirSync(source)) {
+      if (/\.(js|html|json|css)$/.test(name) || ['vendor','icons'].includes(name))
+        fs.cpSync(path.join(source,name),path.join(ext,name),{recursive:true});
+    }
     ctx = await chromium.launchPersistentContext('', {
       executablePath:process.env.CHROME_TEST || chromium.executablePath(),
       headless:true, viewport:{width:917,height:774},
       args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking']
     });
     ctx.setDefaultTimeout(5000);
-    await ctx.route('**/*',route => route.request().isNavigationRequest()
+    const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+    const id = fs.readFileSync(path.join(source,'extension-id.txt'),'utf8').trim();
+    assert.equal(new URL(sw.url()).hostname,id);
+    const popup = await ctx.newPage();
+    await popup.goto('chrome-extension://'+id+'/popup.html');
+    assert.equal(await popup.locator('h1').innerText(),'Media Downloader');
+    await popup.locator('#version:text-is("v2.5.0")').waitFor();
+    console.log('PASS root popup Media Downloader v2.5.0, original ID');
+    await popup.close();
+    await ctx.route('https://music.yandex.ru/**',route => route.request().isNavigationRequest()
       ? route.fulfill({contentType:'text/html',body:`<body style="background:#181818">
         <div class="PageHeaderPlaylist_controls__uSwwK" style="margin-left:110px;display:flex;gap:12px">
         <button style="width:118px">Слушать</button><button style="width:118px">Трейлер</button>

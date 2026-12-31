@@ -109,6 +109,11 @@
       finally{cleanupBusy=false;downloadsSignature='';await readDownloads();}
     });
   }
+  el('batch').onclick=async()=>{
+    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+    await chrome.tabs.create({url:chrome.runtime.getURL('batch.html')+'?tab='+tab.id});
+  };
+  for(const id of ['search','filter']) el(id).oninput=()=>{downloadsSignature='';readDownloads();};
   async function readDownloads(){
     const list=el('downloads');if(!list)return;
     try{
@@ -116,8 +121,14 @@
       const signature=JSON.stringify(jobs);if(signature===downloadsSignature)return;downloadsSignature=signature;list.replaceChildren();
       if(el('clear-completed'))el('clear-completed').disabled=cleanupBusy||!jobs.some(job=>job.status==='done'&&!busy(job));
       if(el('clear-errors'))el('clear-errors').disabled=cleanupBusy||!jobs.some(job=>job.status==='error'&&!busy(job));
+      const group=j=>busy(j)?'active':j.status==='partial'?'error':j.status;
+      const count=g=>jobs.filter(j=>group(j)===g).length;
+      el('counts').textContent='Всего '+jobs.length+' · В работе '+count('active')+' · Готово '+count('done')+' · Ошибки '+count('error');
+      const query=el('search').value.trim().toLowerCase(),filter=el('filter').value;
+      const visible=jobs.filter(j=>(!filter||group(j)===filter)&&String(j.title||'').toLowerCase().includes(query));
+      if(jobs.length&&!visible.length){list.textContent='Совпадений нет.';return;}
       if(!jobs.length){list.textContent='Загрузок пока нет.';return;}list.textContent='';
-      for(const job of jobs){
+      for(const job of visible){
         const row=document.createElement('div');row.className='download-item';
         const title=document.createElement('p');title.textContent=job.title||'Видео';row.append(title);
         const state=document.createElement('p');state.className='muted';state.textContent=job.status==='done'?'✓ Сохранено':job.status==='cancelled'?'Остановлено':job.text||job.status;row.append(state);

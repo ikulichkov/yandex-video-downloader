@@ -166,3 +166,46 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
 });
 // Closing a source tab must not cancel a download managed in the popup.
 chrome.tabs.onRemoved.addListener(tab=>{for(const job of jobs.values())if(job.tab===tab){if(job.kind==='recording'&&job.active)job.port?.postMessage({action:'cancel'});job.tab=null;}});
+
+// Recover one mirror navigation using XVideos' own language selector.
+{
+  const english='https://www.xvideos.com';
+  const selection=english+'/change-language/en';
+  const recovery=new Map();
+  const parse=value=>{try{return new URL(value)}catch{return null}};
+  const mirror=u=>u?.protocol==='https:'&&!u.port&&!u.username&&!u.password&&['xv-ru.com','www.xv-ru.com'].includes(u.hostname);
+  const toEnglish=u=>english+u.pathname+u.search+u.hash;
+  const go=(id,url,state)=>chrome.tabs.update(id,{url}).catch(()=>{
+    if(recovery.get(id)===state)state.phase='returned';
+  });
+  chrome.tabs.onUpdated?.addListener((id,change,tab)=>{
+    if(!change.url&&change.status!=='complete')return;
+    const current=parse(change.url||tab.url);
+    const isMirror=mirror(current);
+    const url=current?.href;
+    const pending=tab.pendingUrl;
+    const state=recovery.get(id);
+    if(state){
+      const sameMirror=isMirror&&toEnglish(current)===state.target;
+      if(state.phase==='returned'||Date.now()-state.started>20000){
+        if(!sameMirror&&url!==state.target&&url!==selection&&url!==english+'/')recovery.delete(id);
+        return;
+      }
+      // Never override a different user navigation that began while the selector loaded.
+      if((pending&&pending!==selection&&pending!==english+'/'&&pending!==state.target&&pending!==url)||
+         (url&&url!==selection&&url!==english+'/'&&url!==state.target&&!sameMirror)){
+        recovery.delete(id);return;
+      }
+      if(change.status==='complete'&&(!pending||pending===url)&&(url===english+'/'||url===state.target)){
+        state.phase='returned';
+        if(url!==state.target)go(id,state.target,state);
+      }
+      return;
+    }
+    if(!isMirror||/^\/change-language(?:\/|$)/.test(current.pathname)||(pending&&pending!==url))return;
+    const stateNew={target:toEnglish(current),phase:'selecting',started:Date.now()};
+    recovery.set(id,stateNew);
+    go(id,selection,stateNew);
+  });
+  chrome.tabs.onRemoved.addListener(id=>recovery.delete(id));
+}
