@@ -1,0 +1,85 @@
+{
+  "manifest_version": 3,
+  "name": "Media Downloader",
+  "version": "2.5.0",
+  "description": "Загрузка медиафайлов, выбор ссылок на странице и управление историей.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr8bLGxPnygT17pgrEFzR120st7nOjUn7PwTJfRQGt3TNBViYeguKoPt5NCe7aqKzVIaibCWBw8lM7DPmA+7j9rvqrnvvqOfvm6EBCSb3jPh8C+uQ7xgJXOBWDm4Mai1xXO1r7IjkqBDOdM/EAW5kRwcyj9AxaJ7FHVl0JKRyg/rQkIMteOAWVNBeo0Pe9K0b5jjAAbaizw8Vy5973aCD06G/UmRyIjh+PfR6cyORSO0ldpCFyiuCkwNqVdqphFFw8W533ZpbFs3lvhWmz0HtI5ZpthLASG5vKxvLuY2C0t/7zQYmR+tc9TJWBsHjmZA3V3nn063FSw1lR02MXipVaQIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "storage",
+    "alarms",
+    "declarativeNetRequestWithHostAccess",
+    "downloads"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "cards.js",
+        "music.js",
+        "adwait.js",
+        "recording.js",
+        "content.js",
+        "links.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "exclude_matches": [
+        "*://youtube.com/*",
+        "*://*.youtube.com/*",
+        "*://youtu.be/*",
+        "*://*.youtu.be/*"
+      ]
+    },
+    {
+      "matches": [
+        "https://music.yandex.ru/*",
+        "https://music.yandex.kz/*",
+        "https://music.yandex.by/*",
+        "https://music.yandex.com/*",
+        "https://music.yandex.ua/*"
+      ],
+      "js": [
+        "vendor/qrcode.js",
+        "playlist.js"
+      ]
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "xvideos_language",
+        "enabled": true,
+        "path": "xvideos-language.json"
+      }
+    ]
+  },
+  "host_permissions": [
+    "https://raw.githubusercontent.com/*",
+    "https://xvideos.com/*",
+    "https://www.xvideos.com/*",
+    "https://xv-ru.com/*",
+    "https://www.xv-ru.com/*"
+  ],
+  "version_name": "2.5.0 DEV · playlist 1"
+}

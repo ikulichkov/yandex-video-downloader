@@ -1,0 +1,16 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        {"header": "accept-language", "operation": "set", "value": "en-US,en;q=0.9"}
+      ]
+    },
+    "condition": {
+      "regexFilter": "^https://(www[.])?xvideos[.]com/",
+      "resourceTypes": ["main_frame"]
+    }
+  }
+]

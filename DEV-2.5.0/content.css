@@ -1,0 +1,2 @@
+/* Controls live in an isolated shadow root. Never rewrite site-owned card DOM. */
+#yvd-root{position:fixed!important;inset:0!important;z-index:2147483646!important;pointer-events:none!important}
